@@ -50,7 +50,51 @@ for index in 1...100 {
     _ = startup.flags(commandDown: true, at: Double(index * 10 + 1))
 }
 assert(startup.history.count == 64)
-print("PASS: immutable gesture intervals, delayed Carbon lookup, late steps and bounded history")
+
+// Recovery when flagsChanged was missed (e.g. Secure Input, remote desktop, disabled tap).
+let secureHold = CommandGestures()
+_ = secureHold.flags(commandDown: true, at: 500.0)
+_ = secureHold.flags(commandDown: false, at: 500.4)
+// 113 seconds later, Carbon hotkey fires without any flagsChanged while Cmd is still held.
+let recOpen = secureHold.recoverHotkey(at: 613.7, commandDown: true, activeTriggeredID: 1)!
+assert(recOpen.id == 2 && recOpen.started == 613.7 && recOpen.ended == nil)
+// A second Tab during the same hold reuses the recovered gesture.
+assert(secureHold.press(at: 613.9)!.id == recOpen.id)
+let recClosed = secureHold.flags(commandDown: false, at: 614.2)!
+assert(recClosed.id == recOpen.id && recClosed.ended == 614.2)
+
+// Synthetic / quick one-shot Cmd+Tab when Cmd is already up synthesizes a closed gesture.
+let quick = secureHold.recoverHotkey(at: 700.0, commandDown: false, activeTriggeredID: recOpen.id)!
+assert(quick.id == 3 && quick.started == 700.0 && quick.ended == 700.0)
+// Tiny post-release jitter (<= 20ms) for the active gesture attaches instead of splitting.
+let jitterEnd = secureHold.recoverHotkey(at: 700.015, commandDown: false, activeTriggeredID: quick.id)!
+assert(jitterEnd.id == quick.id && jitterEnd.ended == 700.015)
+
+// Small start-time jitter (e.g. flagsChanged timestamp == 0 fallback) adopts the open gesture.
+let jitterStart = CommandGestures()
+_ = jitterStart.flags(commandDown: true, at: 800.05)
+let adopted = jitterStart.recoverHotkey(at: 800.0, commandDown: true)!
+assert(adopted.id == 1 && adopted.started == 800.0 && adopted.ended == nil)
+
+// Delayed missed hotkey arriving after a newer un-triggered open gesture keeps IDs monotonic.
+let reordered = CommandGestures()
+_ = reordered.flags(commandDown: true, at: 900.5) // id = 1, un-triggered
+let past = reordered.recoverHotkey(at: 900.0, commandDown: true, activeTriggeredID: nil)!
+assert(past.id == 1 && past.ended == 900.0)
+let openAfter = reordered.press(at: 900.6)!
+assert(openAfter.id == 2 && openAfter.ended == nil)
+// If the newer open gesture is ALREADY active in Lua, drop an older pre-gesture hotkey safely.
+assert(reordered.recoverHotkey(at: 900.1, commandDown: true, activeTriggeredID: openAfter.id) == nil)
+
+// Tab observation buffer evicts oldest instead of overflowing.
+let tabBuf = CommandGestures()
+for i in 1...300 {
+    assert(tabBuf.observeTab(id: 1, at: Double(i)))
+}
+assert(tabBuf.tabs.count == CommandGestures.maxTabs)
+assert(tabBuf.tabs.first!.time == Double(300 - CommandGestures.maxTabs + 1))
+
+print("PASS: immutable gesture intervals, delayed Carbon lookup, late steps, recovery and bounded history")
 """
 with tempfile.TemporaryDirectory(prefix="window-switcher-gestures-") as directory:
     script = Path(directory) / "main.swift"

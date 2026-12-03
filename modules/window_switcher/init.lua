@@ -335,7 +335,7 @@ local function layoutSwitcherAsList(switcher, screen)
   end
 
   drawings.size = titleWidth
-  if switcher.selected ~= nil then
+  if switcher.selected ~= nil and drawings[switcher.selected] ~= nil then
     drawings.highlightRect:setFrame(
       drawings[switcher.selected].highlightFrame
     )
@@ -399,11 +399,11 @@ end
 local function clickWindow(switcher, index)
   local windows = switcher.windows
   local target = windows and windows[index] or nil
+  dismissWithoutFocus(switcher)
   if target == nil then
     return
   end
 
-  dismissWithoutFocus(switcher)
   local ok, err = pcall(function()
     target:unminimize()
     target:raise()
@@ -544,9 +544,15 @@ function M.start(options)
       return ok and ownerID == targetScreenID
     end
 
+    local function safeWindowID(win)
+      local ok, id = pcall(function() return win:id() end)
+      return ok and id or nil
+    end
+
     -- 1. Gather visible windows in exact front-to-back Z-order from macOS
-    for _, win in ipairs(hs.window.orderedWindows()) do
-      local id = win:id()
+    local orderedOk, ordered = pcall(hs.window.orderedWindows)
+    for _, win in ipairs((orderedOk and ordered) or {}) do
+      local id = safeWindowID(win)
       if id ~= nil and not seen[id] then
         seen[id] = true
         if isCandidate(win) then
@@ -557,13 +563,17 @@ function M.start(options)
 
     -- 2. If minimized or hidden windows are included, find them from allWindows
     if config.includeMinimized or config.includeHidden then
-      for _, win in ipairs(hs.window.allWindows()) do
-        local id = win:id()
+      local allOk, all = pcall(hs.window.allWindows)
+      for _, win in ipairs((allOk and all) or {}) do
+        local id = safeWindowID(win)
         if id ~= nil and not seen[id] then
-          local isMin = win:isMinimized()
-          local app = win:application()
-          local isHid = app ~= nil and app:isHidden()
-          if (config.includeMinimized and isMin) or (config.includeHidden and isHid) then
+          local stateOk, shouldInclude = pcall(function()
+            local isMin = win:isMinimized()
+            local app = win:application()
+            local isHid = app ~= nil and app:isHidden()
+            return (config.includeMinimized and isMin) or (config.includeHidden and isHid)
+          end)
+          if stateOk and shouldInclude then
             seen[id] = true
             if isCandidate(win) then
               table.insert(result, win)
@@ -587,6 +597,13 @@ function M.start(options)
 
   local function prepareListLayout(wasFresh)
     if not wasFresh then
+      -- Pressing Tab again within 150 ms causes hs.window.switcher to draw early
+      -- with horizontal assumptions; immediately re-apply vertical list geometry.
+      if layoutRepairTimer ~= nil and switcher.windows ~= nil then
+        layoutRepairTimer:stop()
+        layoutRepairTimer = nil
+        layoutSwitcherAsList(switcher, sessionScreen)
+      end
       return
     end
 
@@ -766,6 +783,14 @@ function M.start(options)
         controller.commandStats[stat] = controller.commandStats[stat] + 1
       end
       enqueueCommand(event)
+    end, onReady = function()
+      -- A freshly launched or restarted helper starts gesture IDs at 1.
+      discardCommandActions()
+      latestGesture = 0
+      gestureRecords = {}
+      if sessionSource == "command" then
+        dismissWithoutFocus(switcher)
+      end
     end, onUnavailable = function()
       takeOverInput()
       dismissWithoutFocus(switcher)

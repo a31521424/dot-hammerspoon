@@ -112,6 +112,7 @@ local fakeNative = { start = function(options)
   function driver:setSessionActive(active, gesture) self.sessionActive = active; self.sessionGesture = gesture end
   function driver:stop() self.active = false end
   function driver.emit(event) options.onAction(event) end
+  function driver.ready() driver.active = true; if options.onReady then options.onReady() end end
   function driver.fail() driver.active = false; options.onUnavailable() end
   return driver
 end }
@@ -418,11 +419,41 @@ flushCommands()
 assert(not native.active and not commandCtrl.isVisible())
 
 local replacement = module.start({ nativeCommandTab = true })
-replacement.nativeHotkeys.emit({ event = "next", gesture = 1, started = 130 })
+replacement.nativeHotkeys.emit({ event = "next", gesture = 10, started = 130 })
 flushCommands()
 assert(replacement.isVisible())
 replacement.nativeHotkeys.fail()
 assert(not replacement.isVisible())
+-- After helper auto-restart, gesture IDs restart at 1 and must not be dropped.
+now = 140
+replacement.nativeHotkeys.ready()
+replacement.nativeHotkeys.emit({ event = "next", gesture = 1, started = 141 })
+flushCommands()
+assert(replacement.isVisible(), "restarted helper gesture ID 1 must be accepted after prior gesture 10")
+replacement.nativeHotkeys.emit({ event = "confirm", gesture = 1, started = 141 })
+flushCommands()
+assert(not replacement.isVisible())
+
+-- Transient AX error on one window during enumeration must not break switching.
+local crashingWin = {
+  id = function() error("stale AX window") end,
+  isMinimized = function() error("stale AX window") end,
+  application = function() error("stale AX window") end,
+}
+local savedVisible, savedAll = visible, all
+visible = { crashingWin, a1, b1 }
+all = { crashingWin, a1, b1, amin }
+pointer = a
+expectIDs(replacement.windowFilter:getWindows(), "1,5")
+visible, all = savedVisible, savedAll
+
+-- clickIndex on an out-of-range index must still dismiss the switcher instead of leaving it stuck.
+replacement.nativeHotkeys.emit({ event = "next", gesture = 2, started = 145 })
+flushCommands()
+assert(replacement.isVisible())
+replacement:clickIndex(999)
+assert(not replacement.isVisible(), "clickIndex with missing target must still dismiss UI")
+
 module.stop()
 assert(not replacement.nativeHotkeys.active)
-return "PASS: Command-only shortcuts, window filters, gesture ordering, late steps, Secure Input, remote/mouse takeover and teardown"
+return "PASS: Command-only shortcuts, window filters, gesture ordering, late steps, restart recovery, Secure Input, remote/mouse takeover and teardown"
